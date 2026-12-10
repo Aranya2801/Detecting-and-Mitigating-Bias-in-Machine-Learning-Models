@@ -34,7 +34,7 @@ Mean ± std over 10 random 60/20/20 splits. Test-set numbers. Differences are un
 
 ## race, lr: unaware vs aware
 
-| Method | Acc (unaware) | |SPD| (unaware) | Acc (aware) | |SPD| (aware) |
+| Method | Acc (unaware) | abs SPD (unaware) | Acc (aware) | abs SPD (aware) |
 |---|---:|---:|---:|---:|
 | Baseline | 0.678 | 0.229 | 0.678 | 0.262 |
 | Reweighing | 0.675 | 0.222 | 0.657 | 0.020 |
@@ -73,7 +73,7 @@ Mean ± std over 10 random 60/20/20 splits. Test-set numbers. Differences are un
 
 ## sex, lr: unaware vs aware
 
-| Method | Acc (unaware) | |SPD| (unaware) | Acc (aware) | |SPD| (aware) |
+| Method | Acc (unaware) | abs SPD (unaware) | Acc (aware) | abs SPD (aware) |
 |---|---:|---:|---:|---:|
 | Baseline | 0.676 | 0.137 | 0.678 | 0.295 |
 | Reweighing | 0.677 | 0.138 | 0.668 | 0.033 |

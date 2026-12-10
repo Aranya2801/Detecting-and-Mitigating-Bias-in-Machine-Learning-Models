@@ -67,7 +67,7 @@ def main():
         aware = df[(df.attribute == attr) & (df.model == "lr")]
         if (aware.setting == "aware").any():
             out.append(f"\n## {attr}, lr: unaware vs aware\n")
-            out.append("| Method | Acc (unaware) | |SPD| (unaware) | Acc (aware) | |SPD| (aware) |")
+            out.append("| Method | Acc (unaware) | abs SPD (unaware) | Acc (aware) | abs SPD (aware) |")
             out.append("|---|---:|---:|---:|---:|")
             a = aware.assign(abs_spd=aware.statistical_parity_difference.abs())
             piv = a.groupby(["method", "setting"])[["accuracy", "abs_spd"]].mean().unstack()
