@@ -1,472 +1,151 @@
-<div align="center">
+# Detecting and mitigating bias in machine learning models
 
-<img src="banner.svg" alt="AI Fairness Platform Banner" width="100%">
+This repo is a small library (`biasaudit`) plus a set of experiments on group fairness in binary classifiers. I implemented the standard fairness metrics and five of the six mitigation methods myself, checked them against fairlearn where an equivalent exists, and then used them to ask three questions:
 
-# 🛡️ AI Fairness Platform
+1. How biased is a plain model on COMPAS, and how does it compare with the COMPAS score that was actually used in Broward County?
+2. What does each mitigation method cost in accuracy, and does it matter whether the model is allowed to see the sensitive attribute?
+3. If we know *how* the data got biased, which method undoes it? On real data you can't check this, so I built a synthetic world where the unbiased labels are known.
 
-### Detecting and Mitigating Bias in Machine Learning Models
+![Accuracy vs. fairness trade-off on COMPAS (race)](figures/tradeoff_compas_race.png)
 
-<p>
-  
-  </a>
-  
-  <img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white" alt="FastAPI">
-  <img src="https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black" alt="React">
-  <img src="https://img.shields.io/badge/Fairlearn-0.11-ff6b35" alt="Fairlearn">
-  <img src="https://img.shields.io/badge/AIF360-0.6-764abc" alt="AIF360">
-  <img src="https://img.shields.io/badge/SHAP-0.46-ff4500" alt="SHAP">
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="MIT License">
-  </a>
-  <img src="https://img.shields.io/badge/MLflow-Tracked-0194e2?logo=mlflow" alt="MLflow">
-  <img src="https://img.shields.io/badge/Docker-Ready-2496ed?logo=docker&logoColor=white" alt="Docker">
-</p>
+## What I found
 
-<p>
-  <a href="#-features">Features</a> ·
-  <a href="#-architecture">Architecture</a> ·
-  <a href="#-fairness-methodology">Methodology</a> ·
-  <a href="#-quick-start">Quick Start</a> ·
-  <a href="#-api-reference">API</a> ·
-  <a href="#-datasets">Datasets</a> ·
-  <a href="#-research">Research</a>
-</p>
+All numbers are test-set means over 10 random 60/20/20 splits of the ProPublica COMPAS data (5,278 people, African-American vs. Caucasian), unless stated otherwise. Label 1 means "did not reoffend within two years", so a positive prediction is the favourable one. SPD is the selection rate of the unprivileged group minus that of the privileged group.
 
-<p><strong>8 Fairness Metrics · 6 Mitigation Techniques · 4 Benchmark Datasets · SHAP + LIME · Real-Time Drift Monitoring</strong></p>
+### The deployed score is no better than a simple model
 
-</div>
+Treating COMPAS "low risk" (decile 1-4) as a favourable prediction gives 0.650 accuracy, SPD -0.245 and a true-positive-rate gap of -0.193 against African-American defendants. A logistic regression on age, prior counts, juvenile counts, charge degree and jail time, with race left out, gets 0.678 accuracy, SPD -0.229 and a TPR gap of -0.119. Neither is fair, but the commercial tool doesn't buy any accuracy for its extra disparity.
 
----
+### Hiding race makes the disparity expensive to fix
 
-## 🌟 What is this?
+The gradient-boosting proxy scan predicts race from the seven features with AUC 0.656, so the features carry some race information, but not much. Methods that never see race at prediction time (exponentiated gradient, prejudice remover) can only close the gap by distorting how they use age and priors. Both end up on the same curve and reach parity at about 0.58-0.59 accuracy. Give them the race column and reweighing, prejudice remover and exponentiated gradient (DP) reach |SPD| of 0.015-0.034 at 0.657-0.660 accuracy. Methods that use group membership after training (DI remover, group thresholds, reject option) end up in the same 0.65-0.67 range.
 
-The **AI Fairness Platform** is a production-grade, research-level end-to-end system for detecting, quantifying, explaining, and mitigating bias in machine learning models. It is designed for use by AI researchers, ML engineers, and responsible AI practitioners who need a rigorous, reproducible framework for fairness auditing.
+| Method (race, logistic regression) | Accuracy | SPD | Equalized odds gap |
+|---|---:|---:|---:|
+| COMPAS score (deployed) | 0.650 | -0.245 | 0.232 |
+| Baseline, race not a feature | 0.678 | -0.229 | 0.272 |
+| Reweighing | 0.675 | -0.222 | 0.267 |
+| DI remover | 0.665 | -0.007 | 0.074 |
+| Exponentiated gradient (DP) | 0.592 | -0.048 | 0.089 |
+| Group thresholds (EO) | 0.653 | -0.062 | 0.075 |
+| Reject option | 0.662 | -0.041 | 0.089 |
 
-It goes well beyond typical fairness tutorials by implementing:
+Full tables with standard deviations, the gradient-boosting results, the sex attribute and the aware/unaware comparison are in [results/benchmark_compas.md](results/benchmark_compas.md).
 
-| Dimension | What's included |
-|-----------|----------------|
-| **Detection** | 8 group fairness metrics, proxy bias (mutual information), intersectional bias, measurement bias, historical bias |
-| **Mitigation** | 6 algorithms: pre/in/post-processing (Reweighing, DIR, Exponentiated Gradient, Prejudice Remover, Equalized Odds, Reject Option) |
-| **Explainability** | SHAP (Tree/Linear/Kernel), LIME local explanations, per-group SHAP disparity analysis |
-| **Monitoring** | KS/Chi² data drift, fairness metric drift, threshold-based alerting |
-| **Reporting** | Full HTML audit reports with embedded charts, severity scoring, tailored recommendations |
-| **MLOps** | MLflow experiment tracking, DVC data versioning, Docker, Kubernetes-ready |
-| **Research** | Mathematical formulations, paper citations, ablation-ready structure |
+### Reweighing needs the attribute
 
----
+The weights balance (group, label) cells, but if the learner can't see the group it has very little to adjust. With race as a feature, the unconstrained model has |SPD| 0.262 and reweighing brings it down to 0.020.
 
-## ✨ Features
+On the other hand, giving the model the attribute without any constraint makes things worse. For sex, the baseline |SPD| goes from 0.137 to 0.295 once sex is a feature. Women reoffend less in this data and the model uses that directly.
 
-### 🔬 Fairness Metrics Engine
+### Under label bias, fairness can raise true accuracy
 
-Computes **8 group fairness metrics** with mathematical rigor:
+In the synthetic study (figure below), a fraction of the minority group's positive labels are recorded as negative. Models trained on those labels and scored against the clean ones get more accurate when constrained to parity: at bias strength 0.3, with the group given to the model, the baseline gets 0.766 and reweighing / exponentiated gradient / prejudice remover get 0.777-0.778. Wick et al. (2019) reported the same effect. The exception is group thresholds for equalized odds (0.741). It equalizes error rates measured against the biased labels, so it bakes the bias into the target.
 
-```python
-from app.ml.metrics.fairness_metrics import compute_all_metrics
+### Each kind of bias needs a different fix
 
-metrics = compute_all_metrics(
-    y_true=y_test,
-    y_pred=y_pred,
-    sensitive_features=sensitive_df,
-    privileged_values={"sex": "Male", "race": "White"},
-    y_prob=y_prob,
-)
+With measurement bias (the minority group's features under-read their true ability), reweighing does nothing (SPD -0.065 vs. -0.062 for the baseline), because the labels are already balanced. The DI remover, which re-aligns feature distributions across groups, fixes it completely (SPD -0.005) at no accuracy cost. A model that simply sees the group also corrects it on its own, since the training labels are clean in that scenario.
 
-m = metrics["sex"]
-print(f"SPD:           {m.statistical_parity_difference:.4f}")  # ideal: 0
-print(f"Disparate Impact: {m.disparate_impact:.4f}")            # ideal: 1.0 (4/5 rule: ≥ 0.8)
-print(f"Equal Opp. Diff:  {m.equal_opportunity_difference:.4f}")# ideal: 0
-print(f"Equalized Odds:   {m.equalized_odds_difference:.4f}")   # ideal: 0
-print(f"Bias Severity: {m.bias_severity} ({m.bias_severity_score:.1f}/100)")
-```
+![Synthetic bias injection, group hidden from the model](figures/synthetic_study_unaware.png)
 
-| Metric | Formula | Ideal | Alert Threshold |
-|--------|---------|-------|----------------|
-| Statistical Parity Difference | P(Ŷ=1\|A=unpriv) − P(Ŷ=1\|A=priv) | 0 | \|SPD\| > 0.1 |
-| Disparate Impact | P(Ŷ=1\|A=unpriv) / P(Ŷ=1\|A=priv) | 1.0 | < 0.8 or > 1.25 |
-| Equal Opportunity Difference | TPR_unpriv − TPR_priv | 0 | \|EOD\| > 0.1 |
-| Equalized Odds Difference | max(\|ΔTPR\|, \|ΔFPR\|) | 0 | > 0.1 |
-| Predictive Parity Difference | PPV_unpriv − PPV_priv | 0 | \|PP\| > 0.1 |
-| Calibration Difference | E[ŷ\|Y=1, A=unpriv] − E[ŷ\|Y=1, A=priv] | 0 | \|CD\| > 0.05 |
-| Treatment Equality | (FN/FP)_unpriv / (FN/FP)_priv | 1.0 | < 0.8 or > 1.25 |
-| Individual Fairness | frac similar pairs with same prediction | 1.0 | < 0.9 |
+Tables: [results/synthetic_study.md](results/synthetic_study.md). The "aware" version of the figure is [figures/synthetic_study_aware.png](figures/synthetic_study_aware.png).
 
-### ⚡ Bias Mitigation Engine
-
-Six algorithms covering all three stages:
-
-```python
-from app.ml.mitigation.mitigator import BiasMitigator
-
-mitigator = BiasMitigator()
-
-# Option 1: Run all techniques and compare
-results = mitigator.run_all(
-    X_train, y_train, X_test, y_test,
-    sensitive_train, sensitive_test,
-    privileged_value="Male",
-)
-
-for technique, r in results.items():
-    print(f"{r.technique:<45} Acc: {r.accuracy_after:.4f} ({r.accuracy_delta:+.4f})  SPD: {r.spd_after.get('overall',0):.4f}")
-```
-
-| Stage | Algorithm | Key Idea | Reference |
-|-------|-----------|----------|-----------|
-| Pre | **Reweighing** | W(x) = P(Y=y)·P(A=a)/P(Y=y,A=a) | Kamiran & Calders (2012) |
-| Pre | **Disparate Impact Remover** | Rank-preserving distribution repair at level λ | Feldman et al. (2015) |
-| In | **Exponentiated Gradient** | min loss + fairness constraint via saddle-point | Agarwal et al. (2018) |
-| In | **Prejudice Remover** | NLL + η·I(Ŷ;A) mutual info regularization | Kamishima et al. (2012) |
-| Post | **Equalized Odds** | Group-specific thresholds via LP | Hardt et al. (2016) |
-| Post | **Reject Option Classification** | Flip uncertain unprivileged → favorable | Kamiran et al. (2012) |
-
-### 🧠 Explainability Module
-
-```python
-from app.ml.explainability.explainer import ExplainabilityEngine
-
-engine = ExplainabilityEngine(model, feature_names=feature_names)
-
-# Global SHAP feature importances
-global_exp = engine.compute_shap_values(X_test, background_data=X_train)
-
-# Local LIME explanation for instance 42
-local_exp = engine.compute_lime_local(X_test[42], training_data=X_train)
-
-# Per-group SHAP disparity (which features are used differently across groups?)
-group_exp = engine.group_shap_analysis(X_test, shap_vals, sensitive_feature=sensitive_test)
-```
-
-### 📊 Drift Monitoring
-
-```python
-from app.ml.monitoring.drift_monitor import FairnessDriftMonitor
-
-monitor = FairnessDriftMonitor(
-    reference_metrics=baseline_metrics,  # from training
-    spd_threshold=0.05,
-    di_threshold=0.1,
-)
-
-report = monitor.run(reference_df=train_df, current_df=production_df)
-print(report.summary)
-# "Data drift: 3/18 features drifted (OK). Fairness drift: 1/2 attributes drifted. Quality issues: 0."
-```
-
----
-
-## 🏗️ Architecture
+## What's in the library
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                      AI Fairness Platform                               │
-│                                                                         │
-│  INPUT                                                                  │
-│  ├── Upload CSV / select benchmark dataset                              │
-│  ├── Choose ML model (LR, RF, XGB, LGBM, GB)                          │
-│  └── Define sensitive attributes + privileged groups                   │
-│                                                                         │
-│  ANALYSIS PIPELINE                                                      │
-│  ├── DatasetService → load + preprocess + validate                      │
-│  ├── ModelTrainer → train + evaluate + MLflow log                      │
-│  ├── FairnessMetricsEngine → compute 8 metrics per attribute           │
-│  └── BiasDetector → proxy bias + intersectional + label distribution   │
-│                                                                         │
-│  MITIGATION PIPELINE                                                    │
-│  ├── Pre-processing: Reweighing, Disparate Impact Remover               │
-│  ├── In-processing: Exponentiated Gradient, Prejudice Remover          │
-│  ├── Post-processing: Equalized Odds, Reject Option Classification      │
-│  └── Before/After Comparison → Accuracy-Fairness Trade-off             │
-│                                                                         │
-│  EXPLAINABILITY                                                         │
-│  ├── Global SHAP (TreeExplainer / LinearExplainer / KernelExplainer)   │
-│  ├── Local LIME explanations per instance                              │
-│  └── Group SHAP disparity: per-protected-group feature attributions    │
-│                                                                         │
-│  MONITORING                                                             │
-│  ├── Data Drift: KS test (continuous), Chi² (categorical)              │
-│  ├── Fairness Drift: per-metric threshold comparison vs. baseline      │
-│  └── Data Quality: missingness, schema validation                      │
-│                                                                         │
-│  REPORTING                                                              │
-│  ├── HTML Audit Report (inline charts, full metrics, recommendations)  │
-│  └── AI Fairness Advisor (rule-based + optional OpenAI augmentation)   │
-│                                                                         │
-│  INTERFACES                                                             │
-│  ├── FastAPI REST API (20+ endpoints, Swagger UI)                      │
-│  ├── React Dashboard (dark theme, charts, interactive analysis)        │
-│  └── MLflow UI (experiment tracking, model registry)                   │
-└─────────────────────────────────────────────────────────────────────────┘
+biasaudit/
+  metrics.py          group rates, SPD, DI, EOD, average odds, equalized odds, PPV gap,
+                      treatment equality, per-group calibration (ECE), Zemel consistency,
+                      stratified bootstrap CIs
+  detection.py        label base-rate test, proxy scan (mutual information + AUC of
+                      predicting the attribute), intersectional audit, permutation-based
+                      "which feature carries the gap"
+  mitigation/
+    preprocessing.py  Reweighing (Kamiran & Calders 2012),
+                      Disparate impact remover (Feldman et al. 2015)
+    inprocessing.py   Prejudice remover (Kamishima et al. 2012), analytic gradient
+                      Exponentiated gradient (Agarwal et al. 2018), wraps fairlearn
+    postprocessing.py Group threshold optimizer (Hardt et al. 2016), solved as an LP,
+                      supports equalized odds / equal opportunity / demographic parity
+                      Reject option classification (Kamiran et al. 2012)
+  datasets.py         COMPAS, Adult, German credit loaders + synthetic bias injection
+  pipeline.py         shared splits and a run_method() used by every experiment
+  __main__.py         command line: audit and compare
 ```
 
----
+Exponentiated gradient is the one method I didn't write from scratch. fairlearn's version is the reference implementation and a copy of it wouldn't have taught me anything new, so the wrapper just gives it the same interface as the rest.
 
-## 🔬 Fairness Methodology
+### Implementation notes
 
-### Mathematical Foundations
+A few things that took me a while.
 
-**Focal Loss** used during biased-class model training:
-$$\mathcal{L}_{FL}(p_t) = -\alpha_t (1 - p_t)^\gamma \log p_t$$
+Prejudice remover: the prejudice index is the mutual information between prediction and group. With a_s the mean predicted probability in group s and a the overall mean, it simplifies to sum_s n_s KL(Bern(a_s) || Bern(a)). The derivative with respect to a cancels (because sum_s n_s a_s = n a), so the gradient only needs the per-group terms. That made L-BFGS fast and let me test the gradient with `scipy.optimize.check_grad`. Unlike the original paper I fit one weight vector for everybody, so the attribute is needed only during training.
 
-**Reweighing** (Kamiran & Calders, 2012):
-$$W(x) = \frac{P(Y=y) \cdot P(A=a)}{P(Y=y, A=a)}$$
+Group thresholds: for each group I take a grid of thresholds and let the decision be a mixture over them, which covers the convex hull of that group's ROC curve. Minimizing training errors subject to equal TPR/FPR is then a linear program over the mixture weights (`scipy.optimize.linprog`). A `tolerance` parameter relaxes the equalities, which is how the trade-off curve is drawn. It is fit on the validation split, never on the training split.
 
-**Disparate Impact Remover** (Feldman et al., 2015) — rank-preserving repair:
-$$x'_{\text{repaired}} = \lambda \cdot Q_{\text{global}}^{-1}(F_g(x)) + (1-\lambda) \cdot x$$
+DI remover: COMPAS's `priors_count` is zero for a large share of people. Using the plain empirical CDF puts all of them at one end of the rank range, so I use the mid-rank of each tied block.
 
-**Equalized Odds** (Hardt et al., 2016) — optimal threshold LP:
-$$\theta^* = \arg\min_{\theta_0, \theta_1} \left[ |\text{TPR}(\theta_0) - \text{TPR}(\theta_1)| + |\text{FPR}(\theta_0) - \text{FPR}(\theta_1)| \right]$$
+Conventions: label 1 is always the favourable outcome, and differences are always unprivileged minus privileged. With more than two groups, each non-privileged group is compared with the privileged one and the largest gap is reported.
 
-**Bias Severity Score** (VeriGuard composite):
-$$\text{Score} = 0.30 \cdot \min(100, |\text{SPD}| \cdot 100) + 0.25 \cdot \min(100, |1-\text{DI}| \cdot 50) + 0.25 \cdot \min(100, |\text{EOD}| \cdot 100) + 0.20 \cdot \min(100, \text{EqOdds} \cdot 80)$$
-
-### Impossibility Theorem
-
-When base rates differ across groups, it is impossible to simultaneously satisfy:
-- Calibration: P(Y=1 | ŷ=s, A=a) = s for all a
-- Equal FPR: FPR_A=0 = FPR_A=1
-- Equal FNR: FNR_A=0 = FNR_A=1
-
-This **Chouldechova (2017) impossibility** motivates the need to explicitly choose
-which fairness criterion matters for your application domain.
-
----
-
-## 🚀 Quick Start
-
-### Docker Compose (Recommended)
+## Running it
 
 ```bash
-git clone https://github.com/your-org/detecting-and-mitigating-bias-in-machine-learning-models.git
-cd detecting-and-mitigating-bias-in-machine-learning-models
-
-cp .env.example .env
-docker compose up -d
-
-# Services
-# Dashboard:  http://localhost:3000
-# API + Docs: http://localhost:8000/docs
-# MLflow UI:  http://localhost:5000
-```
-
-### Local Development
-
-```bash
-# Backend
-cd backend
-python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload
 
-# Frontend (new terminal)
-cd frontend
-npm install --legacy-peer-deps
-npm start
+python -m pytest                                          # 42 tests, ~10 s
+python -m biasaudit audit --dataset compas --attribute race   # markdown bias report
+python -m biasaudit compare --dataset compas --attribute sex  # all methods, one split
 
-# Infrastructure
-docker compose up -d postgres redis
+python experiments/benchmark.py --dataset compas --seeds 10   # ~6 min
+python experiments/summarize.py --dataset compas
+python experiments/tradeoff.py --dataset compas --attribute race --seeds 5
+python experiments/synthetic_study.py --seeds 5               # ~7 min
 ```
 
-### Run Your First Fairness Analysis
+`make all` runs the tests and every experiment in order. Datasets download from their original sources into `data/raw/` the first time they're needed (ProPublica's GitHub for COMPAS, the UCI repository for Adult and German credit).
 
-```bash
-# Via API
-curl -X POST http://localhost:8000/api/v1/analysis/run \
-  -H "Content-Type: application/json" \
-  -d '{"dataset_type": "adult", "model_type": "logistic_regression"}'
+Example report: [results/audit_compas_race.md](results/audit_compas_race.md). It shows, among other things, that shuffling age or priors_count alone removes about 0.09 of the 0.23 parity gap, and that African-American men are the worst-off intersection (selection rate 0.50 against 0.85 for Caucasian women).
 
-# Response includes session_id for all subsequent endpoints
-```
-
----
-
-## 📥 Datasets
-
-Four benchmark datasets with known, documented bias:
-
-| Dataset | Task | N | Protected Attrs | Known Bias | Source |
-|---------|------|---|-----------------|------------|--------|
-| **Adult Income** | Income >$50K | 48,842 | sex, race | Gender wage gap, racial income inequality | [UCI](https://archive.ics.uci.edu/dataset/2/adult) |
-| **COMPAS** | 2-yr recidivism | 6,172 | race, sex | Racial bias documented by ProPublica (2016) | [ProPublica](https://github.com/propublica/compas-analysis) |
-| **German Credit** | Credit risk | 1,000 | age, sex | Age and gender discrimination in credit | [UCI](https://archive.ics.uci.edu/dataset/144/statlog+german+credit+data) |
-| **Bank Marketing** | Deposit subscribe | 45,211 | age_group | Age-group disparities in marketing outcomes | [UCI](https://archive.ics.uci.edu/dataset/222/bank+marketing) |
-
-```bash
-# Download all datasets
-python datasets/scripts/download_datasets.py --all
-
-# Preprocess into unified format
-python scripts/preprocess_datasets.py --all
-```
-
-All loaders include **synthetic fallbacks** — the platform works fully offline with realistic generated data if real dataset files are absent.
-
----
-
-## 🔌 API Reference
-
-Full Swagger UI at `http://localhost:8000/docs`.
-
-### Core Endpoints
-
-```http
-POST /api/v1/analysis/run         → Run full fairness analysis pipeline
-GET  /api/v1/analysis/session/{id} → Get analysis results by session
-POST /api/v1/mitigation/run       → Run single mitigation technique
-POST /api/v1/mitigation/run-all   → Run all 6 techniques + compare
-POST /api/v1/explain/global       → Global SHAP feature importances
-POST /api/v1/explain/local        → Local SHAP/LIME for one instance
-POST /api/v1/explain/group-shap   → Per-group SHAP disparity analysis
-POST /api/v1/reports/generate     → Generate HTML audit report
-POST /api/v1/monitoring/drift     → Detect data + fairness drift
-POST /api/v1/advisor/recommendations → AI-powered fairness advice
-GET  /api/v1/datasets/            → List available datasets
-GET  /health                      → Service health check
-```
-
-### Example: Full Pipeline via Python
+Using the library directly:
 
 ```python
-import requests
+from biasaudit.datasets import load_compas
+from biasaudit.pipeline import split, run_method
+from biasaudit.metrics import fairness_summary
 
-BASE = "http://localhost:8000/api/v1"
-
-# 1. Run analysis
-resp = requests.post(f"{BASE}/analysis/run", json={
-    "dataset_type": "compas",
-    "model_type": "random_forest",
-    "test_size": 0.2,
-})
-data = resp.json()
-session_id = data["session_id"]
-print(f"Bias severity: {data['bias_report']['overall_bias_label']}")
-
-# 2. Run all mitigations
-mit = requests.post(f"{BASE}/mitigation/run-all", json={
-    "session_id": session_id,
-    "sensitive_attribute": "race",
-}).json()
-
-for tech, r in mit.items():
-    if r["success"]:
-        print(f"{r['technique']}: acc {r['accuracy_after']:.4f}, SPD {r['spd_after'].get('overall',0):.4f}")
-
-# 3. Generate report
-report = requests.post(f"{BASE}/reports/generate", json={"session_id": session_id}).json()
-print(f"Report: {report['download_url']}")
+ds = load_compas()
+sp = split(ds.X, ds.y, ds.sensitive["race"].to_numpy(), seed=0)
+pred, _ = run_method("threshold_eo", sp, privileged="Caucasian", model="lr")
+print(fairness_summary(sp.y_test, pred, sp.s_test, privileged="Caucasian"))
 ```
 
----
+## Limitations
 
-## 🧪 Testing
+- Only COMPAS has full results. The Adult and German loaders are written and their parsers are tested on sample rows, but I haven't included benchmark numbers for them yet.
+- COMPAS labels are re-arrests, not reoffending. Re-arrest depends on policing, so "accuracy" here partly measures how well a model reproduces policing patterns. That is the main reason for the synthetic study.
+- Race is restricted to two groups, as in most of the literature. The metrics handle more groups, but the trade-off results would need redoing.
+- The group-aware methods (DI remover, thresholds, reject option, the "aware" variants) use the protected attribute at decision time. In many legal settings that counts as disparate treatment, so the cheaper trade-off they reach may not be an option in practice.
+- Exponentiated gradient and the threshold optimizer return randomized classifiers. Two identical people can get different decisions, which is hard to defend in a real deployment.
 
-```bash
-cd backend
+## Next
 
-# Run all tests with coverage
-pytest -v --cov=app --cov-report=term-missing
+- Run the benchmark on Adult and German credit.
+- Counterfactual fairness on the synthetic data, where the causal graph is known.
+- Check whether the "label bias improves accuracy" result survives with a nonlinear true labeling function.
 
-# Run specific test files
-pytest tests/test_metrics.py -v
-pytest tests/test_mitigation.py -v
-pytest tests/test_bias_detector.py -v
-pytest tests/test_dataset_service.py -v
-```
+## References
 
-Coverage target: **90%+**
+1. Kamiran & Calders (2012). Data preprocessing techniques for classification without discrimination. Knowledge and Information Systems 33(1).
+2. Feldman, Friedler, Moeller, Scheidegger & Venkatasubramanian (2015). Certifying and removing disparate impact. KDD.
+3. Kamishima, Akaho, Asoh & Sakuma (2012). Fairness-aware classifier with prejudice remover regularizer. ECML PKDD.
+4. Agarwal, Beygelzimer, Dudík, Langford & Wallach (2018). A reductions approach to fair classification. ICML.
+5. Hardt, Price & Srebro (2016). Equality of opportunity in supervised learning. NeurIPS.
+6. Kamiran, Karim & Zhang (2012). Decision theory for discrimination-aware classification. ICDM.
+7. Zemel, Wu, Swersky, Pitassi & Dwork (2013). Learning fair representations. ICML.
+8. Chouldechova (2017). Fair prediction with disparate impact: a study of bias in recidivism prediction instruments. Big Data 5(2).
+9. Wick, Panda & Tristan (2019). Unlocking fairness: a trade-off revisited. NeurIPS.
+10. Angwin, Larson, Mattu & Kirchner (2016). Machine bias. ProPublica.
 
----
+## License
 
-## 📈 MLOps Pipeline
-
-```
-Training Experiment
-    ├── DVC: data versioning (datasets/raw, datasets/processed)
-    ├── MLflow: parameters, metrics, artifacts per run
-    │   ├── model_type, dataset, hyperparameters
-    │   ├── accuracy, f1, auc
-    │   └── SPD, DI, EOD, EqOdds per sensitive attribute
-    └── Model Registry: track which version went to production
-```
-
-```bash
-# Configure MLflow
-export MLFLOW_TRACKING_URI=http://localhost:5000
-
-# View experiments
-mlflow ui --host 0.0.0.0 --port 5000
-```
-
----
-
-## 🚢 Deployment
-
-| Platform | Guide |
-|----------|-------|
-| Local Docker | `docker compose up -d` |
-| AWS ECS | See `deployment/aws/README.md` |
-| GCP Cloud Run | `gcloud run deploy fairness-platform` |
-| Azure ACI | See `deployment/azure/README.md` |
-| Kubernetes | `kubectl apply -k deployment/k8s/` |
-
----
-
-## 📚 Research References
-
-1. Kamiran & Calders (2012). *Data Preprocessing Techniques for Classification without Discrimination.* KAIS.
-2. Feldman et al. (2015). *Certifying and Removing Disparate Impact.* KDD.
-3. Hardt, Price & Srebro (2016). *Equality of Opportunity in Supervised Learning.* NeurIPS.
-4. Agarwal et al. (2018). *A Reductions Approach to Fair Classification.* ICML.
-5. Kamishima et al. (2012). *Fairness-Aware Classifier with Prejudice Remover Regularizer.* ECML-PKDD.
-6. Kamiran et al. (2012). *Decision Theory for Discrimination-Aware Classification.* ICDM.
-7. Lundberg & Lee (2017). *A Unified Approach to Interpreting Model Predictions.* NeurIPS.
-8. Ribeiro et al. (2016). *"Why Should I Trust You?": Explaining the Predictions of Any Classifier.* KDD.
-9. Chouldechova (2017). *Fair Prediction with Disparate Impact: A Study of Bias in Recidivism Prediction.* BDR.
-10. Barocas, Hardt & Narayanan (2023). *Fairness and Machine Learning.* MIT Press.
-11. Mehrabi et al. (2021). *A Survey on Bias and Fairness in Machine Learning.* ACM CSUR.
-
----
-
-## 🤝 Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup instructions and contribution guidelines.
-
-```bash
-# Good first issues
-gh issue list --label "good-first-issue"
-
-# Run before submitting PR
-pytest && npm run build
-```
-
----
-
-## 📜 License
-
-MIT License — see [LICENSE](LICENSE). Free for academic and commercial use.
-
----
-
-## 📖 Citation
-
-```bibtex
-@software{fairness_platform_2026,
-  title   = {AI Fairness Platform: Detecting and Mitigating Bias in Machine Learning Models},
-  year    = {2026},
-  url     = {https://github.com/your-org/detecting-and-mitigating-bias-in-machine-learning-models},
-  license = {MIT},
-  version = {1.0.0}
-}
-```
-
----
-
-<div align="center">
-
-Built for responsible AI · Grounded in fairness research · Open source under MIT
-
-**[⭐ Star this repo](https://github.com/your-org/detecting-and-mitigating-bias-in-machine-learning-models)** if you find it useful!
-
-</div>
+MIT, see [LICENSE](LICENSE).
